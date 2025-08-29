@@ -1,0 +1,226 @@
+import os
+import psycopg2
+from psycopg2.extras import RealDictCursor
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DB_HOST = os.getenv("DB_HOST", "localhost")
+DB_PORT = int(os.getenv("DB_PORT", "5432"))
+DB_NAME = os.getenv("DB_NAME", "sistema_vendas")
+DB_USER = os.getenv("DB_USER", "postgres")
+DB_PASS = os.getenv("DB_PASSWORD", "postgres")
+
+def get_conn():
+    return psycopg2.connect(
+        host=DB_HOST, port=DB_PORT, dbname=DB_NAME, user=DB_USER, password=DB_PASS
+    )
+
+# ---------- CRUD Clientes ----------
+def criar_cliente(nome, email=None):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO clientes (nome, email) VALUES (%s,%s) RETURNING id", (nome, email))
+        cid = cur.fetchone()[0]
+        print(f"Cliente criado: id={cid}")
+
+def listar_clientes():
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM clientes ORDER BY id")
+        for row in cur.fetchall():
+            print(dict(row))
+
+def atualizar_cliente(cid, nome=None, email=None):
+    campos = []
+    valores = []
+    if nome is not None:
+        campos.append("nome=%s"); valores.append(nome)
+    if email is not None:
+        campos.append("email=%s"); valores.append(email)
+    if not campos:
+        print("Nada para atualizar."); return
+    valores.append(cid)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"UPDATE clientes SET {', '.join(campos)} WHERE id=%s", valores)
+        print(f"Cliente {cid} atualizado.")
+
+def deletar_cliente(cid):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM clientes WHERE id=%s", (cid,))
+        print(f"Cliente {cid} deletado.")
+
+# ---------- CRUD Produtos ----------
+def criar_produto(nome, preco, estoque):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO produtos (nome, preco, estoque) VALUES (%s,%s,%s) RETURNING id", (nome, preco, estoque))
+        pid = cur.fetchone()[0]
+        print(f"Produto criado: id={pid}")
+
+def listar_produtos():
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM produtos ORDER BY id")
+        for row in cur.fetchall():
+            print(dict(row))
+
+def atualizar_produto(pid, nome=None, preco=None, estoque=None, ativo=None):
+    campos = []
+    valores = []
+    if nome is not None:
+        campos.append("nome=%s"); valores.append(nome)
+    if preco is not None:
+        campos.append("preco=%s"); valores.append(preco)
+    if estoque is not None:
+        campos.append("estoque=%s"); valores.append(estoque)
+    if ativo is not None:
+        campos.append("ativo=%s"); valores.append(ativo)
+    if not campos:
+        print("Nada para atualizar."); return
+    valores.append(pid)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"UPDATE produtos SET {', '.join(campos)} WHERE id=%s", valores)
+        print(f"Produto {pid} atualizado.")
+
+def deletar_produto(pid):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM produtos WHERE id=%s", (pid,))
+        print(f"Produto {pid} deletado.")
+
+# ---------- Vendas ----------
+def criar_venda(cliente_id):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO vendas (cliente_id) VALUES (%s) RETURNING id", (cliente_id,))
+        vid = cur.fetchone()[0]
+        print(f"Venda criada: id={vid}")
+        return vid
+
+def adicionar_item(venda_id, produto_id, quantidade, preco_unit=None):
+    with get_conn() as conn, conn.cursor() as cur:
+        # preco_unit pode ser None; trigger completa
+        cur.execute(
+            "INSERT INTO venda_itens (venda_id, produto_id, quantidade, preco_unit, subtotal) VALUES (%s,%s,%s,COALESCE(%s,0),0) RETURNING id",
+            (venda_id, produto_id, quantidade, preco_unit)
+        )
+        iid = cur.fetchone()[0]
+        print(f"Item inserido: id={iid}")
+
+def aplicar_desconto(venda_id, percentual):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("CALL aplicar_desconto_venda(%s,%s)", (venda_id, percentual))
+        print(f"Desconto de {percentual}% aplicado na venda {venda_id}.")
+
+def listar_vendas():
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(\"\"\"
+            SELECT v.id, c.nome AS cliente, v.data, v.total_bruto, v.desconto_percent, v.total_liquido
+              FROM vendas v
+              JOIN clientes c ON c.id = v.cliente_id
+             ORDER BY v.id
+        \"\"\")
+        for row in cur.fetchall():
+            print(dict(row))
+
+def itens_da_venda(venda_id):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(\"\"\"
+            SELECT vi.id, p.nome AS produto, vi.quantidade, vi.preco_unit, vi.subtotal
+              FROM venda_itens vi
+              JOIN produtos p ON p.id = vi.produto_id
+             WHERE vi.venda_id = %s
+             ORDER BY vi.id
+        \"\"\", (venda_id,))
+        for row in cur.fetchall():
+            print(dict(row))
+
+def total_gasto_por_cliente(cliente_id):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT total_gasto_cliente(%s)", (cliente_id,))
+        total = cur.fetchone()[0]
+        print(f"Cliente {cliente_id} já gastou: {total}")
+
+def menu():
+    print(\"\"\"
+=== Sistema de Vendas (PostgreSQL) ===
+1) Listar clientes
+2) Criar cliente
+3) Atualizar cliente
+4) Deletar cliente
+5) Listar produtos
+6) Criar produto
+7) Atualizar produto
+8) Deletar produto
+9) Criar venda
+10) Adicionar item na venda
+11) Listar vendas
+12) Itens da venda
+13) Aplicar desconto em venda (procedure)
+14) Total gasto por cliente (function)
+0) Sair
+\"\"\")
+
+def main():
+    while True:
+        menu()
+        op = input("Escolha: ").strip()
+        try:
+            if op == '1':
+                listar_clientes()
+            elif op == '2':
+                nome = input("Nome: "); email = input("Email (opcional): ") or None
+                criar_cliente(nome, email)
+            elif op == '3':
+                cid = int(input("ID do cliente: "))
+                nome = input("Novo nome (enter p/ manter): ") or None
+                email = input("Novo email (enter p/ manter): ") or None
+                atualizar_cliente(cid, nome, email)
+            elif op == '4':
+                cid = int(input("ID do cliente: "))
+                deletar_cliente(cid)
+            elif op == '5':
+                listar_produtos()
+            elif op == '6':
+                nome = input("Nome: ")
+                preco = float(input("Preço: "))
+                estoque = int(input("Estoque: "))
+                criar_produto(nome, preco, estoque)
+            elif op == '7':
+                pid = int(input("ID do produto: "))
+                nome = input("Novo nome (enter p/ manter): ") or None
+                preco = input("Novo preço (enter p/ manter): "); preco = float(preco) if preco else None
+                estoque = input("Novo estoque (enter p/ manter): "); estoque = int(estoque) if estoque else None
+                ativo = input("Ativo? (s/n/enter p/ manter): ").lower()
+                if   ativo == 's': ativo = True
+                elif ativo == 'n': ativo = False
+                else: ativo = None
+                atualizar_produto(pid, nome, preco, estoque, ativo)
+            elif op == '8':
+                pid = int(input("ID do produto: "))
+                deletar_produto(pid)
+            elif op == '9':
+                cid = int(input("Cliente ID: "))
+                criar_venda(cid)
+            elif op == '10':
+                vid = int(input("Venda ID: "))
+                pid = int(input("Produto ID: "))
+                qtd = int(input("Quantidade: "))
+                preco = input("Preço unit (enter p/ usar do produto): "); preco = float(preco) if preco else None
+                adicionar_item(vid, pid, qtd, preco)
+            elif op == '11':
+                listar_vendas()
+            elif op == '12':
+                vid = int(input("Venda ID: "))
+                itens_da_venda(vid)
+            elif op == '13':
+                vid = int(input("Venda ID: "))
+                perc = float(input("Percentual de desconto (0-100): "))
+                aplicar_desconto(vid, perc)
+            elif op == '14':
+                cid = int(input("Cliente ID: "))
+                total_gasto_por_cliente(cid)
+            elif op == '0':
+                print("Saindo..."); break
+            else:
+                print("Opção inválida.")
+        except Exception as e:
+            print("Erro:", e)
+
+if __name__ == '__main__':
+    main()
